@@ -1194,35 +1194,90 @@ function detectarColumnas(filas) {
   for (let j = 0; j < nc; j++) { if (j === bt) continue; let t = 0; mu.forEach(r => { if (parseNum(r[j]) > 0 && !/[a-z]{2}/i.test(String(r[j]))) t++; }); if (t > vn) { vn = t; bn = j; } }
   return {fila: -1, nombre: Math.max(0, bt), precio: Math.max(0, bn), codigo: -1};
 }
-// Convierte una lista de precios en PDF (con texto, no escaneada) en filas tipo planilla:
-// [código, producto, precio 1, precio 2, ...]. Los números al final de cada renglón se toman como precios.
+// Convierte una lista de precios en PDF (con texto, no escaneada) en filas tipo planilla.
+// Entiende dos formatos: tabla (un renglón por producto, precios al final) y fichas/catálogo
+// (cada producto en un recuadro con "Código:", "Nombre:", "Precio:", varias columnas por página).
 async function filasDePdf(file) {
   await cargarScript(PDF_URL);
   pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER;
   const pdf = await pdfjsLib.getDocument({data: new Uint8Array(await file.arrayBuffer())}).promise;
-  const esNum = t => /\d/.test(t) && /^\$?\s*-?[\d.,]+$/.test(t.trim()) && parseNum(t) > 0;
-  const filas = []; let maxP = 0;
+  const paginas = [];
   for (let n = 1; n <= pdf.numPages; n++) {
     const tc = await (await pdf.getPage(n)).getTextContent();
-    const its = tc.items.filter(i => i.str && i.str.trim()).map(i => ({t: i.str, x: i.transform[4], y: i.transform[5], w: i.width, h: Math.abs(i.transform[3]) || 8}));
-    its.sort((a, b) => b.y - a.y || a.x - b.x);
+    paginas.push(tc.items.filter(i => i.str && i.str.trim()).map(i => ({t: i.str.trim(), x: i.transform[4], y: i.transform[5], w: i.width, h: Math.abs(i.transform[3]) || 8})));
+  }
+  const fichas = filasDeFichas(paginas);
+  if (fichas) return fichas;
+  return filasDeTabla(paginas);
+}
+const ET_COD = /^(c[oó]d(igo)?\.?|sku|art[ií]culo\s*n[°º]?)\s*:\s*/i, ET_NOM = /^(nombre|descripci[oó]n|producto|detalle)\s*:\s*/i, ET_PRE = /^(precio(\s+(final|unitario|unit\.?|mayorista|lista))?|p\.?\s*unit\.?|importe|valor)\s*:\s*/i, ET_OTRA = /^[a-záéíóúñ.° ]{2,22}:\s*/i;
+function filasDeFichas(paginas) {
+  const todas = paginas.flat();
+  const nNom = todas.filter(i => ET_NOM.test(i.t)).length, nPre = todas.filter(i => ET_PRE.test(i.t)).length;
+  if (nNom < 3 || nPre < 3) return null;
+  const filas = [['Código', 'Producto', 'Precio']];
+  paginas.forEach(items => {
+    // columnas de fichas: según dónde empiezan las etiquetas "Nombre:"
+    const xs = [...new Set(items.filter(i => ET_NOM.test(i.t)).map(i => Math.round(i.x / 25) * 25))].sort((a, b) => a - b);
+    const cols = xs.filter((x, k) => !k || x - xs[k - 1] > 60);
+    const colDe = it => { let c = 0; cols.forEach((x, k) => { if (it.x >= x - 30) c = k; }); return c; };
+    cols.forEach((_, c) => {
+      const its = items.filter(i => colDe(i) === c).sort((a, b) => b.y - a.y || a.x - b.x);
+      let rec = null, campo = null;
+      const cerrar = () => { if (rec && rec.nombre && rec.precio > 0) filas.push([rec.codigo || '', rec.nombre.replace(/\s+/g, ' ').trim(), rec.precio]); rec = null; };
+      its.forEach(it => {
+        let t = it.t, m;
+        if ((m = t.match(ET_COD))) { cerrar(); rec = {}; campo = 'codigo'; t = t.slice(m[0].length); }
+        else if ((m = t.match(ET_NOM))) { if (!rec || rec.nombre) { cerrar(); rec = {}; } campo = 'nombre'; t = t.slice(m[0].length); }
+        else if ((m = t.match(ET_PRE))) { if (!rec) rec = {}; campo = 'precio'; t = t.slice(m[0].length); }
+        else if ((m = t.match(ET_OTRA)) && !/\d/.test(m[0])) { campo = null; return; }
+        if (!rec || !campo || !t) return;
+        if (campo === 'codigo') { rec.codigo = (rec.codigo ? rec.codigo + ' ' : '') + t; campo = null; }
+        else if (campo === 'nombre') rec.nombre = (rec.nombre ? rec.nombre + ' ' : '') + t;
+        else if (campo === 'precio' && !rec.precio && /\d/.test(t)) { rec.precio = parseNum(t); campo = null; }
+      });
+      cerrar();
+    });
+  });
+  return filas.length > 1 ? filas : null;
+}
+function filasDeTabla(paginas) {
+  // 1) Armar renglones y celdas por posición
+  const crudos = [];
+  paginas.forEach(items => {
+    const its = [...items].sort((a, b) => b.y - a.y || a.x - b.x);
     const renglones = [];
     its.forEach(i => { const r = renglones.find(r => Math.abs(r.y - i.y) < Math.max(2.5, i.h * 0.4)); r ? r.its.push(i) : renglones.push({y: i.y, its: [i]}); });
     renglones.sort((a, b) => b.y - a.y).forEach(r => {
       r.its.sort((a, b) => a.x - b.x);
       const celdas = [];
       r.its.forEach(i => { const u = celdas[celdas.length - 1]; const gap = u ? i.x - u.fin : 99;
-        if (u && gap < Math.max(3, i.h * 0.45) && !(esNum(u.t) && esNum(i.t))) { u.t += (gap > 0.8 ? ' ' : '') + i.t; u.fin = i.x + i.w; } else celdas.push({t: i.t, fin: i.x + i.w}); });
-      let cs = celdas.map(c => c.t.trim()).filter(t => t && t !== '$');
-      if (!cs.length) return;
-      const precios = []; while (cs.length && esNum(cs[cs.length - 1])) precios.unshift(cs.pop());
-      let codigo = '';
-      if (cs.length > 1 && /^[a-z0-9\-./]{1,14}$/i.test(cs[0]) && /\d/.test(cs[0])) codigo = cs.shift();
-      maxP = Math.max(maxP, precios.length);
-      filas.push({codigo, nombre: cs.join(' '), precios});
+        if (u && gap < Math.max(3, i.h * 0.45)) { u.t += (gap > 0.8 ? ' ' : '') + i.t; u.fin = i.x + i.w; } else celdas.push({t: i.t, fin: i.x + i.w}); });
+      // las líneas de puntos (".......") separan el nombre del precio
+      const cs = celdas.flatMap(c => c.t.split(/\.{3,}|…{2,}/)).map(t => t.trim()).filter(t => t && t !== '$');
+      if (cs.length) crudos.push(cs);
     });
-  }
-  if (!filas.some(f => f.precios.length)) throw new Error('No se encontró texto con precios en el PDF. Si es una lista escaneada (una foto), pedile al proveedor el Excel o el PDF original.');
+  });
+  // 2) ¿Los precios vienen con centavos ("2.450,00")? Entonces solo eso cuenta como precio (evita teléfonos, fechas, etc.)
+  const CENT = /^\$?\s*-?((\d{1,3}(\.\d{3})+|\d+)?,\d{2}|\d{1,3}(,\d{3})*\.\d{2})$/;
+  const SUELTO = t => /\d/.test(t) && /^\$?\s*-?[\d.,]+$/.test(t);
+  const ultimos = crudos.map(cs => cs[cs.length - 1]).filter(SUELTO);
+  const estricto = ultimos.length > 5 && ultimos.filter(t => CENT.test(t)).length / ultimos.length > 0.7;
+  const esPrecio = t => estricto ? CENT.test(t) : SUELTO(t) && (parseNum(t) > 0 || /,\d{2}$/.test(t));
+  // 3) Separar código, nombre y precios
+  const filas = []; let maxP = 0;
+  crudos.forEach(cs0 => {
+    const cs = [...cs0];
+    const precios = []; while (cs.length && esPrecio(cs[cs.length - 1])) precios.unshift(cs.pop());
+    if (!precios.length) return;
+    let codigo = '';
+    if (cs.length > 1 && /^[a-z0-9\-./]{1,14}$/i.test(cs[0]) && /\d/.test(cs[0])) codigo = cs.shift();
+    const nombre = cs.join(' ').replace(/\s+/g, ' ').trim();
+    if (!/[a-záéíóúñ]{2}/i.test(nombre)) return;
+    maxP = Math.max(maxP, precios.length);
+    filas.push({codigo, nombre, precios});
+  });
+  if (!filas.length) throw new Error('No se encontró texto con precios en el PDF. Si es una lista escaneada (una foto), pedile al proveedor el Excel o el PDF original.');
   const enc = ['Código', 'Producto', ...Array.from({length: maxP}, (_, i) => maxP === 1 ? 'Precio' : i === maxP - 1 ? 'Precio final (último número)' : `Precio ${i + 1}`)];
   return [enc, ...filas.map(f => [f.codigo, f.nombre, ...f.precios])];
 }
