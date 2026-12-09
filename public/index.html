@@ -713,7 +713,7 @@ function formOperacion(tipo, reg, pre = {}) {
   const optsProv = () => `<option value="">Elegí un proveedor…</option>` + [...S.proveedores].sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map(p => `<option value="${p.id}" ${p.id === provId ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('') + `<option value="__nuevo">+ Nuevo proveedor…</option>`;
   const parte = esP
     ? `<div class="ac"><label>Cliente<input id="oCli" autocomplete="off" autocapitalize="words" placeholder="Nombre del cliente" value="${esc(c0?.nombre || pre.clienteNombre || '')}"></label></div>
-       <div class="ac"><label>Zona<input id="oZona" autocomplete="off" autocapitalize="words" placeholder="Ej: Centro, Barrio Norte" value="${esc(c0?.zona || '')}"></label></div>`
+       <div class="ac"><label>Zona<input id="oZona" autocomplete="off" autocapitalize="words" placeholder="Ej: Centro, Barrio Norte" value="${esc(c0?.zona || pre.zona || '')}"></label></div>`
     : `<label>Proveedor<select id="oProv">${optsProv()}</select></label><div class="hint" id="oLista"></div>`;
   const sh = abrirSheet({titulo: esP ? (nuevo ? 'Nuevo pedido' : 'Editar pedido') : (nuevo ? 'Nueva compra' : 'Editar compra'), cerrarTxt: 'Cancelar', html: `
     ${pre.foto ? `<img class="foto" src="${pre.foto}" alt="Foto del pedido">` : ''}
@@ -842,7 +842,7 @@ async function prepararImagen(file) {
   c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
   const x = c.getContext('2d'); x.drawImage(img, 0, 0, c.width, c.height);
   const dd = x.getImageData(0, 0, c.width, c.height), p = dd.data;
-  for (let i = 0; i < p.length; i += 4) { let g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]; g = Math.max(0, Math.min(255, (g - 128) * 1.35 + 140)); p[i] = p[i + 1] = p[i + 2] = g; }
+  for (let i = 0; i < p.length; i += 4) { if (p[i] > p[i + 1] + 45 && p[i] > p[i + 2] + 45) { p[i] = p[i + 1] = p[i + 2] = 255; continue; } let g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]; g = Math.max(0, Math.min(255, (g - 128) * 1.35 + 140)); p[i] = p[i + 1] = p[i + 2] = g; }
   x.putImageData(dd, 0, 0); URL.revokeObjectURL(url); return c;
 }
 let ocrWorker = null;
@@ -960,27 +960,29 @@ function parecido(a, b) {
   return 2 * c / (ta.size + tb.size);
 }
 function interpretarPedido(texto) {
-  const lineas = texto.split('\n').map(l => l.trim()).filter(l => l.length > 1), cat = catalogoVenta(), items = [];
-  let clienteNombre = '', clienteId = '';
+  const lineas = texto.split('\n').map(l => l.replace(/^[|!¦\[\]{}\\/_~]+\s*/, '').trim()).filter(l => l.length > 1), cat = catalogoVenta(), items = [];
+  let clienteNombre = '', clienteId = '', zona = '';
   for (const linea of lineas) {
     const ln = norm(linea);
+    const mz = linea.match(/^zona\s*[:\-.]?\s*(.+)$/i); if (mz) { zona = mz[1].trim(); continue; }
     if (!clienteNombre) {
       const c = S.clientes.find(c => norm(c.nombre).length > 2 && ln.includes(norm(c.nombre)));
       if (c) { clienteNombre = c.nombre; clienteId = c.id; continue; }
       const m = linea.match(/^(?:cliente|nombre|sr\.?|sra\.?|para)\s*[:\-]?\s*(.+)$/i); if (m) { clienteNombre = m[1].trim(); continue; }
     }
-    if (/^(total|fecha|tel|direc|subtotal|pedido)/.test(ln)) continue;
+    if (/^(total|fecha|tel|direc|subtotal|pedido|entrega|obs)/.test(ln)) continue;
     let cant = 1, desc = linea, precio = 0, m;
     if ((m = linea.match(/^(\d+(?:[.,]\d+)?)\s*(?:x|u\.?|un\.?|unid\.?|uds?\.?|kg|kgs|cajas?|bultos?|-)?\s+(.+)$/i))) { cant = parseQty(m[1]); desc = m[2]; }
     else if ((m = linea.match(/^(.+?)\s+(?:x\s*)?(\d+(?:[.,]\d+)?)\s*(?:u|un|unid|uds|kg)?\.?$/i))) { desc = m[1]; cant = parseQty(m[2]); }
     const mp = desc.match(/\$\s*([\d.,]+)\s*$/); if (mp) { precio = parseNum(mp[1]); desc = desc.slice(0, mp.index).trim(); }
-    desc = desc.replace(/^[-•*·.)]+\s*/, '').trim();
-    if (desc.length < 2 || !/[a-záéíóúñ]{2}/i.test(desc)) continue;
+    desc = desc.replace(/^[-–—•*·.)]+\s*/, '').trim();
+    desc = desc.replace(/\b(\d{1,2}[.,]\d{2})1\b/g, '$1L');
+    if (desc.length < 3 || !/[a-záéíóúñ]{3}/i.test(desc)) continue;
     let mejor = null, ps = 0; for (const o of cat) { const s = parecido(desc, o.label); if (s > ps) { ps = s; mejor = o; } }
     if (mejor && ps >= 0.5) { desc = mejor.label; if (!precio) precio = mejor.precio || 0; }
     items.push({producto: desc, cantidad: cant > 0 && cant < 10000 ? cant : 1, precio});
   }
-  return {clienteNombre, clienteId, items};
+  return {clienteNombre, clienteId, zona, items};
 }
 
 // ================= CLIENTES =================
