@@ -870,7 +870,7 @@ async function ocr(canvas, modo, aviso) {
 function hojaLectura(titulo) {
   const sh = abrirSheet({titulo, cerrarTxt: 'Cancelar', html: `<p id="ocrE">Preparando la imagen…</p><div class="prog"><i id="ocrP"></i></div><p class="hint" id="ocrH">La primera vez tarda un poco más porque prepara el lector (unos 6 MB). Después es más rápido y funciona sin internet.</p>`});
   sh.aviso = (t, v) => { const e = $('#ocrE', sh.body), i = $('#ocrP', sh.body); if (e) e.textContent = t; if (i) i.style.width = Math.round(Math.min(1, v) * 100) + '%'; };
-  sh.error = msg => { if (pila.includes(sh)) sh.body.innerHTML = `<div class="err">${esc(msg)}</div><p class="hint">Consejos: buena luz, papel plano, sin sombras y que la hoja ocupe toda la foto.</p><button class="btn" data-cerrar>Cerrar</button>`; };
+  sh.error = msg => { if (!pila.includes(sh)) return; if (!/netlify\.app$|localhost|127\.0\.0\.1/.test(location.hostname) && /componente/.test(msg)) { sh.body.innerHTML = `<div class="err">En esta vista previa no se pueden leer fotos.</div><p class="hint">Probalo en la app publicada: <a class="link" href="https://gestion-ferrero.netlify.app" target="_blank" rel="noopener">gestion-ferrero.netlify.app</a></p><button class="btn" data-cerrar>Cerrar</button>`; return; } sh.body.innerHTML = `<div class="err">${esc(msg)}</div><p class="hint">Consejos: buena luz, papel plano, sin sombras y que la hoja ocupe toda la foto.</p><button class="btn" data-cerrar>Cerrar</button>`; };
   return sh;
 }
 async function leerFoto(file) {
