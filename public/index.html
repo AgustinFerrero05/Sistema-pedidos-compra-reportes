@@ -759,9 +759,12 @@ function formOperacion(tipo, reg, pre = {}) {
   const renderItems = () => {
     $('#oItems', b).innerHTML = items.map((it, i) => `<div class="it" data-i="${i}"><div class="ac"><input class="iP" placeholder="Producto" autocomplete="off" aria-label="Producto" value="${esc(it.producto)}"></div>
       <div class="it-g"><label>Cantidad<input class="iC" inputmode="decimal" value="${String(it.cantidad ?? '').replace('.', ',')}"></label><label>Precio unitario<input class="iU" inputmode="decimal" placeholder="$" value="${numIn(it.precio)}"></label><button type="button" class="x" aria-label="Quitar producto">${IC.trash()}</button></div>
-      <div class="s">Subtotal: <b class="iS"></b></div></div>`).join('');
+      <div class="s">Subtotal: <b class="iS"></b></div>${it.rev ? '<div class="iR" style="color:var(--wa);font-size:13px;font-weight:600;margin-top:4px">Revisá este renglón: no se pudo confirmar con el importe de la factura</div>' : ''}</div>`).join('');
     $$('.it', b).forEach(row => {
       const i = +row.dataset.i, P = $('.iP', row), C = $('.iC', row), U = $('.iU', row);
+      if (items[i].rev) row.style.boxShadow = 'inset 0 0 0 2px var(--wa)';
+      const listo = () => { if (items[i].rev) { items[i].rev = false; row.style.boxShadow = ''; $('.iR', row)?.remove(); } };
+      [P, C, U].forEach(el => el.addEventListener('change', listo));
       autocompletar(P, q => filtrar(catalogo, q), o => { items[i].producto = o.label; if (o.precio) { items[i].precio = o.precio; U.value = numIn(o.precio); } upd(); C.focus(); C.select(); });
       P.addEventListener('input', () => items[i].producto = P.value);
       P.addEventListener('change', () => { if (!items[i].precio) { const o = catalogo.find(x => norm(x.label) === norm(P.value)); if (o && o.precio) { items[i].precio = o.precio; U.value = numIn(o.precio); upd(); } } });
@@ -802,7 +805,7 @@ function formOperacion(tipo, reg, pre = {}) {
   }
   $('#oOk', b).onclick = async () => {
     const err = $('#oErr', b); err.textContent = '';
-    const its = items.map(i => ({producto: (i.producto || '').trim(), cantidad: +i.cantidad || 0, precio: r2(+i.precio || 0)})).filter(i => i.producto || i.precio);
+    const its = items.map(i => ({producto: (i.producto || '').trim(), cantidad: +i.cantidad || 0, precio: r2(+i.precio || 0)})).filter(i => i.producto || i.precio);   // (la marca 'revisar' no se guarda)
     let nombre = '', zona = '';
     if (esP) { nombre = $('#oCli', b).value.trim(); zona = $('#oZona', b).value.trim(); if (!nombre) return err.textContent = 'Ingresá el nombre del cliente.'; }
     else if (!provId) return err.textContent = 'Elegí el proveedor.';
@@ -857,16 +860,36 @@ ACC.pagoCompra = id => registrarPago('compras', id);
 const OCR_DIR = () => new URL('ocr/', location.href).href;
 ACC.escanear = () => { elegirArchivo('image/*').then(f => { if (f) leerFoto(f); }); };
 ACC.escanearFactura = () => { elegirArchivo('image/*').then(f => { if (f) leerFactura(f); }); };
-async function prepararImagen(file) {
+async function abrirImagen(file) {
   const url = URL.createObjectURL(file);
-  const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ko(new Error('No se pudo abrir la imagen.')); i.src = url; });
-  const k = Math.min(1, 2200 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
-  c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-  const x = c.getContext('2d'); x.drawImage(img, 0, 0, c.width, c.height);
-  const dd = x.getImageData(0, 0, c.width, c.height), p = dd.data;
-  for (let i = 0; i < p.length; i += 4) { if (p[i] > p[i + 1] + 45 && p[i] > p[i + 2] + 45) { p[i] = p[i + 1] = p[i + 2] = 255; continue; } let g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]; g = Math.max(0, Math.min(255, (g - 128) * 1.35 + 140)); p[i] = p[i + 1] = p[i + 2] = g; }
-  x.putImageData(dd, 0, 0); URL.revokeObjectURL(url); return c;
+  try { return await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ko(new Error('No se pudo abrir la imagen.')); i.src = url; }); }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
+// Prepara la foto para el lector. modo 'contraste': gris con más contraste (sirve para casi todo).
+// modo 'normal': divide cada punto por el brillo de su zona, así la tinta clara o la sombra no se pierden.
+function prepararCanvas(img, {esc = 1, modo = 'contraste', ang = 0} = {}) {
+  const k = Math.min(esc > 1 ? 1.6 : 1, (2200 * esc) / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.round(img.naturalWidth * k), h = Math.round(img.naturalHeight * k), c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d', {willReadFrequently: true}); x.drawImage(img, 0, 0, w, h);
+  const dd = x.getImageData(0, 0, w, h), p = dd.data;
+  let fondo = null;
+  if (modo === 'normal') {
+    const b = document.createElement('canvas'); b.width = w; b.height = h;
+    const bx = b.getContext('2d', {willReadFrequently: true}); bx.filter = `blur(${Math.max(8, Math.round(20 * Math.max(w, h) / 2200))}px)`; bx.drawImage(c, 0, 0);
+    fondo = bx.getImageData(0, 0, w, h).data;
+  }
+  for (let i = 0; i < p.length; i += 4) {
+    if (p[i] > p[i + 1] + 45 && p[i] > p[i + 2] + 45) { p[i] = p[i + 1] = p[i + 2] = 255; continue; }   // rojo (márgenes, sellos)
+    let g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
+    if (fondo) { const f = 0.299 * fondo[i] + 0.587 * fondo[i + 1] + 0.114 * fondo[i + 2] + 1; g = Math.min(255, g / f * 255); }
+    else g = Math.max(0, Math.min(255, (g - 128) * 1.35 + 140));
+    p[i] = p[i + 1] = p[i + 2] = g;
+  }
+  x.putImageData(dd, 0, 0);
+  return ang ? girar(c, ang) : c;
+}
+async function prepararImagen(file) { return prepararCanvas(await abrirImagen(file)); }
 function girar(c, ang) { const o = document.createElement('canvas'), r = ang % 180 !== 0; o.width = r ? c.height : c.width; o.height = r ? c.width : c.height; const x = o.getContext('2d'); x.translate(o.width / 2, o.height / 2); x.rotate(ang * Math.PI / 180); x.drawImage(c, -c.width / 2, -c.height / 2); return o; }
 let ocrWorker = null;
 const ETAPAS = {'loading tesseract core': ['Preparando el lector…', 0, .3], 'initializing tesseract': ['Preparando el lector…', .3, .35], 'loading language traineddata': ['Cargando el idioma español…', .35, .5], 'initializing api': ['Casi listo…', .5, .55], 'recognizing text': ['Leyendo el texto…', .55, 1]};
@@ -916,20 +939,42 @@ async function leerFoto(file) {
 async function leerFactura(file) {
   const sh = hojaLectura('Leyendo factura');
   try {
-    const canvas = await prepararImagen(file), foto = canvas.toDataURL('image/jpeg', 0.6);
-    let texto = await ocr(canvas, 'factura', sh.aviso), f = interpretarFactura(texto), fotoF = foto;
-    // Foto de costado (hoja apaisada): si casi no se leyeron artículos, se prueba girándola
-    if (f.verificados < 2) for (const ang of [90, 270]) {
-      if (!pila.includes(sh)) return;
-      sh.aviso('La foto parece estar de costado: probando girada…', 0.6);
-      const c2 = girar(canvas, ang), t2 = await ocr(c2, 'factura', () => {}), f2 = interpretarFactura(t2);
-      if (f2.verificados > f.verificados || (f2.verificados === f.verificados && f2.items.length > f.items.length && !f.verificados)) { f = f2; texto = t2; fotoF = c2.toDataURL('image/jpeg', 0.6); }
-      if (f.verificados >= 2) break;
-    }
+    const img = await abrirImagen(file);
+    const sumaVer = f => f.items.reduce((t, i) => t + i.cantidad * i.precio, 0);
+    // Una lectura es buena si todos los renglones cierran (cantidad × precio = importe)
+    const buena = f => f.verificados >= 1 && f.verificados === f.items.length && f.verificados >= f.candidatas * 0.9;
+    const lecturas = [];
+    const mejor = (a, b) => !a || b.verificados > a.verificados || (b.verificados === a.verificados && b.items.length > a.items.length && !a.verificados);
+    let best = null;
+    const leer = async (op, msg, v) => {
+      if (!pila.includes(sh)) throw new Error('cancelado');
+      if (msg) sh.aviso(msg, v);
+      const c = prepararCanvas(img, op), t = await ocr(c, 'factura', msg ? () => {} : sh.aviso), f = interpretarFactura(t);
+      const r = {f, t, c, op}; lecturas.push(r); if (mejor(best && best.f, f)) best = r; return r;
+    };
+    await leer({});
+    // Foto de costado: se prueba girada
+    if (best.f.verificados < 2) for (const ang of [90, 270]) { await leer({ang}, 'La foto parece estar de costado: probando girada…', 0.5); if (best.f.verificados >= 2) break; }
+    // Si algunos renglones no cierran, se vuelve a leer de otras formas y se queda con la mejor
+    const ang = best.op.ang || 0;
+    if (best.f.verificados >= 1) await leer({ang, esc: 1.4}, 'Leyendo de nuevo, ampliada, para no perder renglones…', 0.7);
+    if (!buena(best.f)) await leer({ang, modo: 'normal'}, 'Probando con otro contraste…', 0.85);
     if (!pila.includes(sh)) return; sh.cerrar();
-    formOperacion('compras', null, {...f, ocr: texto, foto: fotoF});
+    // Se combinan los renglones confirmados de todas las lecturas de la misma orientación (cada una puede perder renglones distintos)
+    const f = {...best.f, items: best.f.items.map(i => ({...i}))};
+    lecturas.filter(r => r !== best && (r.op.ang || 0) === ang).forEach(r => r.f.items.filter(i => i.ver).forEach(i => {
+      const tot = x => x.cantidad * x.precio;
+      const dup = f.items.find(j => parecidoLetras(j.producto, i.producto) > 0.55 || (j.cantidad === i.cantidad && Math.abs(tot(j) - tot(i)) <= Math.max(1, tot(i) * 0.01)));
+      // Un renglón nuevo solo se suma si su nombre parece real (palabras de 3+ letras) y su cantidad es razonable
+      const real = (i.producto.match(/[a-záéíóúñ]{3,}/gi) || []).join('').length >= i.producto.replace(/\s/g, '').length * 0.5 && Number.isInteger(i.cantidad) && i.cantidad <= 999;
+      if (!dup && real) f.items.push({...i}); else if (dup && !dup.ver && real) Object.assign(dup, i);
+    }));
+    f.verificados = f.items.filter(i => i.ver).length; f.items.forEach(i => { i.rev = !i.ver; delete i.ver; });
+    const t = best.t;
+    formOperacion('compras', null, {...f, ocr: t, foto: best.c.toDataURL('image/jpeg', 0.6)});
     if (!f.items.length) toast('No se reconocieron artículos: cargalos a mano.');
-  } catch (e) { sh.error(e.message); }
+    else if (f.verificados < f.items.length) toast(`Revisá los artículos: ${f.items.length - f.verificados} no se pudieron confirmar con su importe.`);
+  } catch (e) { if (e.message !== 'cancelado') sh.error(e.message); }
 }
 // Interpreta una factura (electrónica impresa u otra) del proveedor.
 function interpretarFactura(texto) {
@@ -957,8 +1002,10 @@ function interpretarFactura(texto) {
   // Número tolerante a errores de lectura: "17.231.40" → 17231,40 · "3719.01" → 3719,01 · "6,00" → 6
   const numOCR = t => { const s = t.replace(/[^\d.,]/g, ''), m = s.match(/^(.*)[.,](\d{2})$/); if (m) return parseFloat((m[1].replace(/[.,]/g, '') || '0') + '.' + m[2]); return parseNum(s); };
   const cat = catalogoCompra(proveedorId), items = [];
+  let candidatas = 0;
   lineas.slice(ini + 1, fin).forEach(l => {
     if (NO.test(norm(l))) return;
+    if (/[a-záéíóúñ]{3}/i.test(l) && (l.match(/\d[\d.,]*[.,]\d{2}(?!\d)/g) || []).length >= 1) candidatas++;
     let toks = l.split(' ').filter(t => t && !/^[$|#¦\[\]{}]+$/.test(t)).map(t => /[a-záéíóúñ]/i.test(t) ? t : t.replace(/^[$|'"`(]+|[!|:;'"`)]+$/g, '')).filter(Boolean);
     // Lo que queda después del último precio (sin palabras) es basura de la lectura: se descarta,
     // salvo un número largo sin coma ("557462"), que suele ser el importe con la coma perdida.
@@ -976,50 +1023,96 @@ function interpretarFactura(texto) {
     const fp = T.find(x => x.i > ini && esPrecio(x.t) && !palabra(T[x.i + 1]));
     let finL = fp ? fp.i - 1 : conLetras[conLetras.length - 1].i;
     while (finL > ini && /^\d$/.test(toks[finL]) && !/^x$/i.test(toks[finL - 1])) finL--;
-    const nums = T.filter(x => x.num && !(x.i > ini && x.i <= finL)).map(x => ({i: x.i, v: sinComa.has(x.i) ? parseInt(x.t, 10) / 100 : numOCR(x.t)}));
+    const hayCent = T.some(x => esPrecio(x.t));
+    const nums = T.filter(x => x.num && !(x.i > ini && x.i <= finL)).flatMap(x => {
+      const v = sinComa.has(x.i) ? parseInt(x.t, 10) / 100 : numOCR(x.t);
+      // Un número largo sin coma después del nombre puede ser un precio con la coma perdida ("215000" = 2.150,00)
+      if (hayCent && x.i > finL && /^\d{6,}$/.test(x.t) && !sinComa.has(x.i)) return [{i: x.i, v: v / 100}];
+      return hayCent && x.i > finL && /^\d{5,}$/.test(x.t) && !sinComa.has(x.i) ? [{i: x.i, v}, {i: x.i, v: v / 100, alt: true}] : [{i: x.i, v}];
+    });
+    const fuerte = T.filter(x => x.i > finL && esPrecio(x.t)).length >= 2;
     const descs = [0, ...T.filter(x => x.pct).map(x => numOCR(x.t)), ...nums.filter(x => x.i > finL).map(x => x.v)].filter((v, k, a) => v >= 0 && v < 100 && a.indexOf(v) === k);
-    let dto = 0;
     const tol = sub => Math.max(1.5, sub * 0.003);
-    const ok = (q, pr, sub) => { let best = null, err = Infinity; descs.forEach(dsc => { const e = Math.abs(q * pr * (1 - dsc / 100) - sub); if (e < err) { err = e; best = dsc; } }); return err <= tol(sub) ? (dto = best, true) : false; };
+    const IVAS = [1, 1.21, 1.105, 1.27];
+    const ok = (q, pr, sub) => { let err = Infinity; descs.forEach(dsc => IVAS.forEach(m => { const e = Math.abs(q * pr * (1 - dsc / 100) * m - sub); if (e < err) err = e; })); return err <= tol(sub); };
     // Descuento que no se pudo leer: se deduce si da un porcentaje "redondo" (5%, 10%, 12,5%...)
-    const okInferido = (q, pr, sub) => { const d = 100 * (1 - sub / (q * pr)); const r = Math.round(d * 2) / 2; return d > 0.4 && d <= 50 && Math.abs(d - r) < 0.05 ? (dto = r, true) : false; };
-    let cantidad = 0, precio = 0, usados = [], ver = false;
-    const sub = nums.length >= 2 && nums[nums.length - 1].i > finL ? nums[nums.length - 1].v : 0;
-    // 1) Cantidad × precio unitario (− descuento) = importe del renglón, sin importar el orden de las columnas
-    if (sub > 0 && nums.length >= 3) busca: for (let j = nums.length - 2; j >= 1; j--) for (let i = j - 1; i >= 0; i--) {
-      const A = nums[i], B = nums[j];
-      if (A.v > 0 && A.v < 10000 && B.v > 0 && ok(A.v, B.v, sub)) { cantidad = A.v; precio = B.v; usados = [A.i, B.i]; ver = true; break busca; }
-      if (B.v > 0 && B.v < 10000 && A.v > 0 && ok(B.v, A.v, sub)) { cantidad = B.v; precio = A.v; usados = [A.i, B.i]; ver = true; break busca; }
+    const okInferido = (q, pr, sub) => IVAS.some(m => { const d = 100 * (1 - sub / (q * pr * m)); const r = Math.round(d * 2) / 2; return d > 0.4 && d <= 50 && Math.abs(d - r) < 0.05; });
+    let cantidad = 0, precio = 0, usados = [], ver = false, fijo = false;
+    const ultN = nums.filter(x => !x.alt).pop(), sub = nums.length >= 2 && ultN && ultN.i > finL ? ultN.v : 0;
+    // 1) Cantidad × precio unitario (− descuento, + IVA) = importe del renglón, sin importar el orden de las columnas.
+    //    Si varias combinaciones cierran, se elige la más lógica: cantidad entera y chica, precio con centavos,
+    //    cantidad antes del precio, y nunca el código del producto (número largo antes del nombre) como cantidad.
+    const esCodigo = x => x.i < ini && /^\d{3,}$/.test(toks[x.i]);
+    const puntaje = (Q, P) => ([21, 10.5, 27].includes(Q.v) && /[.,]\d0$/.test(toks[Q.i]) ? -3 : 0) + (Number.isInteger(Q.v) ? 4 : 0) + (Q.v <= 999 ? 2 : 0) + (Q.i < P.i ? 1 : 0) + (/[.,]\d{2}$/.test(toks[P.i]) && !/[.,]00$/.test(toks[P.i]) ? 1 : 0) + (P.v >= Q.v ? 1 : 0) - (esCodigo(Q) ? 6 : 0) - (P.v < 20 && Q.v > 20 ? 5 : 0);
+    if (sub > 0 && nums.length >= 3) {
+      let elegido = null;
+      for (let j = 0; j < nums.length; j++) for (let i = 0; i < nums.length; i++) {
+        const Q = nums[i], P = nums[j];
+        if (Q.i === P.i || Q.i === ultN.i || P.i === ultN.i || !(Q.v > 0 && Q.v < 10000 && P.v > 0) || (P.v < 20 && Q.v > 20) || !ok(Q.v, P.v, sub)) continue;
+        const pt = puntaje(Q, P); if (!elegido || pt > elegido.pt) elegido = {pt, Q, P};
+      }
+      if (elegido) { cantidad = elegido.Q.v; precio = elegido.P.v; usados = [elegido.Q.i, elegido.P.i]; ver = true; }
     }
     if (!cantidad && sub > 0) for (let j = nums.length - 2; j >= 1; j--) {
       const A = nums[j - 1], B = nums[j];
-      if (A.i > finL && Number.isInteger(A.v) && A.v >= 1 && A.v <= 999 && B.v > A.v && okInferido(A.v, B.v, sub)) { cantidad = A.v; precio = B.v; usados = [A.i, B.i]; ver = true; break; }
+      if (A.i > finL && A.i !== B.i && Number.isInteger(A.v) && A.v >= 1 && A.v <= 999 && B.v > A.v && okInferido(A.v, B.v, sub)) { cantidad = A.v; precio = B.v; usados = [A.i, B.i]; ver = true; break; }
     }
     // 2) Si la cantidad se leyó mal (una letra, por ejemplo), se deduce: importe ÷ precio unitario
     if (!cantidad && sub > 0) {
-      const cand = nums.filter(x => x.i > finL && x.i !== nums[nums.length - 1].i && x.v > 0 && x.v <= sub + 0.01);
+      const cand = nums.filter(x => x.i > finL && x.i !== ultN.i && x.v > 0 && x.v <= sub + 0.01);
       for (let k = cand.length - 1; k >= 0; k--) { const q = sub / cand[k].v; if (q >= 1 && q <= 9999 && Math.abs(q - Math.round(q)) < 0.02) { cantidad = Math.round(q); precio = cand[k].v; usados = [cand[k].i]; ver = true; break; } }
     }
     // 3) Sin importe: cantidad al principio (si hay) y precio después del nombre
     if (!cantidad) {
-      const antes = nums.filter(x => x.i < ini && x.v > 0 && x.v < 10000), despues = nums.filter(x => x.i > finL && x.v > 0);
-      if (despues.length) { precio = despues[0].v; usados = [despues[0].i]; cantidad = antes.length ? antes[antes.length - 1].v : 1; }
+      const despues = nums.filter(x => x.i > finL && x.v > 0 && !x.alt), antes = nums.filter(x => x.i < ini && x.v > 0 && !x.alt);
+      // Cantidad escrita como "6,00" después del nombre (presupuestos); si no, un número chico antes del nombre; si no, 1
+      const qx = despues.find(x => /[.,]00$/.test(toks[x.i]) && x.v <= 999 && despues.some(y => y.i > x.i && y.v > x.v));
+      if (qx) { cantidad = qx.v; const px = despues.find(y => y.i > qx.i && y.v > 0); precio = px.v; usados = [qx.i, px.i]; }
+      else if (despues.length) {
+        const px = despues.find(x => esPrecio(toks[x.i])) || despues[0]; precio = px.v; usados = [px.i];
+        const qa = antes.length ? antes[antes.length - 1] : null; cantidad = qa && Number.isInteger(qa.v) && qa.v <= 99 ? qa.v : 1;
+      }
     }
-    if (dto) precio = r2(precio * (1 - dto / 100));
+    // Control: precio repetido en el renglón (precio y precio bonificado) + cantidad escrita "1,00" al principio.
+    // Si la cuenta elegida no usa ese precio, el importe se leyó mal: se confía en el precio repetido.
+    const conCent = nums.filter(x => x.i > finL && !x.alt && esPrecio(toks[x.i]));
+    const rep = conCent.find((x, k) => conCent.some((y, m) => m > k && Math.abs(y.v - x.v) < 0.01 && x.v > 0));
+    const qIni = nums.find(x => x.i < ini && /[.,]00$/.test(toks[x.i]) && x.v >= 1 && x.v <= 999);
+    if (rep && qIni && !(Math.abs(precio - rep.v) < rep.v * 0.05 && cantidad === qIni.v)) {
+      const okRep = sub > 0 && Math.abs(qIni.v * rep.v - sub) <= tol(sub);
+      cantidad = qIni.v; precio = rep.v; ver = okRep; usados = [rep.i];
+    } else if (qIni && cantidad && cantidad !== qIni.v) {
+      // La cantidad está escrita al principio ("7,00") y no coincide con la cuenta: se respeta y el renglón queda para revisar
+      cantidad = qIni.v; ver = false; fijo = true;
+      const pr = conCent.find(x => x.v > 30); if (pr) precio = pr.v;   // primer precio real (saltea la tasa de IVA "21,00")
+    }
+    if (ver && sub > 0 && cantidad > 0) precio = r2(sub / cantidad);   // costo real: incluye descuento e IVA del renglón
     const fin = Math.min(...usados.filter(i => i > ini), finL + 1);
     let nt = toks.slice(ini, fin).filter(t => !UNID.test(t) && !t.endsWith('%'));
     while (nt.length > 1 && /^[A-Z][a-z]?$|^[a-z]{1,2}$/.test(nt[0])) nt.shift();
-    while (nt.length > 1 && !/[a-z0-9áéíóúñ]/i.test(nt[nt.length - 1])) nt.pop();
+    while (nt.length > 1 && (!/[a-z0-9áéíóúñ]/i.test(nt[nt.length - 1]) || /^[a-z]{1,2}$/.test(nt[nt.length - 1]))) nt.pop();
+    // Restos al principio: un código numérico (con o sin guion) seguido del nombre real
+    for (let k = 0; k < Math.min(3, nt.length - 2); k++) if (/^\d{2,6}$/.test(nt[k].replace(/[—–-]+$/, '')) && nt.slice(k + 1).some(t => /[a-záéíóúñ]{3}/i.test(t))) { nt = nt.slice(k + 1); while (nt.length > 1 && /^[—–-]+$/.test(nt[0])) nt.shift(); nt[0] = nt[0].replace(/^[—–-]+/, ''); break; }
     let nombre = nt.join(' ').replace(/^[-•*·.),]+\s*/, '').trim();
     if (nombre.length < 2 || precio <= 0 || cantidad <= 0 || !/[a-záéíóúñ]{3}/i.test(nombre)) return;
     let mejor = null, ps = 0; for (const o of cat) { const s = parecido(nombre, o.label); if (s > ps) { ps = s; mejor = o; } }
     if (mejor && ps >= 0.6) nombre = mejor.label;
-    items.push({producto: nombre, cantidad, precio: r2(precio), ver});
+    items.push({producto: nombre, cantidad, precio: r2(precio), ver, fuerte: fuerte || fijo, fijo});
   });
   // Si casi todos los renglones cierran (cantidad × precio = importe), se descartan los que no: suelen ser basura de la foto
-  const nv = items.filter(i => i.ver).length;
-  const finales = nv >= 3 && nv >= items.length * 0.6 ? items.filter(i => i.ver) : items;
-  return {proveedorId, fecha, totalFactura, verificados: nv, items: finales.map(({ver, ...i}) => i)};
+  const nv = items.filter(i => i.ver).length, maxVer = Math.max(0, ...items.filter(i => i.ver).map(i => i.precio * i.cantidad));
+  if (nv >= 2) for (let k = items.length - 1; k >= 0; k--) if (!items[k].ver && items[k].precio * items[k].cantidad > maxVer * 5) items.splice(k, 1);
+  const finales = nv >= 3 && nv >= items.length * 0.6 ? items.filter(i => i.ver || i.fijo) : nv >= 1 ? items.filter(i => i.ver || i.fuerte) : items;
+  // En los renglones sin confirmar, un precio absurdo se deja vacío para que lo complete la persona
+  const maxV = Math.max(0, ...finales.filter(i => i.ver).map(i => i.precio * i.cantidad));
+  finales.forEach(i => { if (!i.ver && (i.precio < 30 || (maxV && i.precio * i.cantidad > maxV * 2))) i.precio = 0; });
+  return {proveedorId, fecha, totalFactura, verificados: nv, candidatas, items: finales.map(({fuerte, fijo, ...i}) => ({...i, rev: !i.ver}))};
+}
+// Parecido letra por letra (pares de letras): tolera errores de lectura como "VI ELONES" / "VELONES"
+function parecidoLetras(a, b) {
+  const bi = s => { const t = norm(s).replace(/[^a-z0-9ñ]/g, ''), m = new Map(); for (let i = 0; i < t.length - 1; i++) { const k = t.slice(i, i + 2); m.set(k, (m.get(k) || 0) + 1); } return m; };
+  const A = bi(a), B = bi(b); let c = 0, na = 0, nb = 0; A.forEach(v => na += v); B.forEach(v => nb += v); A.forEach((v, k) => c += Math.min(v, B.get(k) || 0));
+  return na + nb ? 2 * c / (na + nb) : 0;
 }
 function parecido(a, b) {
   const ta = new Set(norm(a).split(/[^a-z0-9ñ]+/).filter(t => t.length > 1)), tb = new Set(norm(b).split(/[^a-z0-9ñ]+/).filter(t => t.length > 1));
