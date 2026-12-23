@@ -731,6 +731,10 @@ function formOperacion(tipo, reg, pre = {}) {
     <div id="oItems"></div>
     <button type="button" class="btn sec" id="oAdd">${IC.plus(18)} Agregar producto</button>
     <div class="tot"><span>Total</span><b class="money" id="oTot"></b></div><div class="hint" id="oCmp" style="text-align:right"></div>
+    ${esP ? '' : `<details class="card" id="oAjD" ${pre.ocr != null ? 'open' : ''}><summary>¿La factura tiene descuento o IVA aparte?</summary>
+      <div class="hint">Escribí el <b>total final</b> que figura en la factura y se reparte entre los artículos, así cada producto queda con su costo real.</div>
+      <div class="row2" style="align-items:end"><label>Total final de la factura<input id="oAjT" inputmode="decimal" placeholder="$" value="${numIn(pre.totalFactura)}"></label><button type="button" class="btn sec" id="oAj" style="margin:0">Ajustar precios</button></div>
+      <div class="hint" id="oAjR"></div></details>`}
     <div class="sec-t">Estado del pago</div>
     <div class="estados" id="oEst">${ORDEN.map(e => `<button type="button" data-e="${e}" class="e-${e}">${ESTADOS[e]}</button>`).join('')}</div>
     <div id="oPago"><div class="row2"><label id="oPagL">${T.Cob}<input id="oPag" inputmode="decimal" value="${numIn(pagadoDe(d))}"></label><label>${T.fecha}<input type="date" id="oFPag" value="${nuevo ? d.fecha : hoy()}"></label></div><div class="hint" id="oResta"></div></div>
@@ -768,6 +772,17 @@ function formOperacion(tipo, reg, pre = {}) {
     upd();
   };
   renderItems();
+  if (!esP) $('#oAj', b).onclick = () => {
+    const obj = parseNum($('#oAjT', b).value), act = totalItems(items), r = $('#oAjR', b);
+    if (!(obj > 0) || !(act > 0)) { r.textContent = 'Escribí el total final de la factura.'; return; }
+    const f = obj / act;
+    items.forEach(i => i.precio = r2((+i.precio || 0) * f));
+    const dif = r2(obj - totalItems(items)); if (Math.abs(dif) >= 0.01 && items.length) { const u = items.find(i => +i.cantidad === 1) || items[0]; u.precio = r2(u.precio + dif / u.cantidad); }
+    renderItems();
+    const pct = (f - 1) * 100;
+    r.innerHTML = `Precios ajustados: ${pct < 0 ? 'descuento' : 'recargo/IVA'} de <b>${Math.abs(pct).toFixed(2).replace('.', ',')}%</b> repartido entre los artículos.`;
+    const n = $('#oNotas', b); const nota = `Precios ajustados al total de la factura (${money(obj)}).`; if (!n.value.includes('ajustados al total')) n.value = (n.value ? n.value + '\n' : '') + nota;
+  };
   $('#oAdd', b).onclick = () => { items.push({producto: '', cantidad: 1, precio: 0}); renderItems(); const ps = $$('.iP', b); ps[ps.length - 1].focus(); };
   $$('#oEst button', b).forEach(x => x.onclick = () => { estado = x.dataset.e; updPago(); });
   $('#oPag', b).addEventListener('input', updPago);
@@ -852,6 +867,7 @@ async function prepararImagen(file) {
   for (let i = 0; i < p.length; i += 4) { if (p[i] > p[i + 1] + 45 && p[i] > p[i + 2] + 45) { p[i] = p[i + 1] = p[i + 2] = 255; continue; } let g = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2]; g = Math.max(0, Math.min(255, (g - 128) * 1.35 + 140)); p[i] = p[i + 1] = p[i + 2] = g; }
   x.putImageData(dd, 0, 0); URL.revokeObjectURL(url); return c;
 }
+function girar(c, ang) { const o = document.createElement('canvas'), r = ang % 180 !== 0; o.width = r ? c.height : c.width; o.height = r ? c.width : c.height; const x = o.getContext('2d'); x.translate(o.width / 2, o.height / 2); x.rotate(ang * Math.PI / 180); x.drawImage(c, -c.width / 2, -c.height / 2); return o; }
 let ocrWorker = null;
 const ETAPAS = {'loading tesseract core': ['Preparando el lector…', 0, .3], 'initializing tesseract': ['Preparando el lector…', .3, .35], 'loading language traineddata': ['Cargando el idioma español…', .35, .5], 'initializing api': ['Casi listo…', .5, .55], 'recognizing text': ['Leyendo el texto…', .55, 1]};
 // Lee el texto de una foto. Avisa cada etapa y corta si algo queda trabado.
@@ -884,10 +900,16 @@ async function leerFoto(file) {
   const sh = hojaLectura('Leyendo pedido');
   try {
     const canvas = await prepararImagen(file), foto = canvas.toDataURL('image/jpeg', 0.6);
-    const texto = await ocr(canvas, 'pedido', sh.aviso);
+    let texto = await ocr(canvas, 'pedido', sh.aviso), p = interpretarPedido(texto), fotoP = foto;
+    if (p.items.length < 2) for (const ang of [90, 270]) {
+      if (!pila.includes(sh)) return;
+      sh.aviso('La foto parece estar de costado: probando girada…', 0.6);
+      const c2 = girar(canvas, ang), t2 = await ocr(c2, 'pedido', () => {}), p2 = interpretarPedido(t2);
+      if (p2.items.length > p.items.length) { p = p2; texto = t2; fotoP = c2.toDataURL('image/jpeg', 0.6); }
+      if (p.items.length >= 2) break;
+    }
     if (!pila.includes(sh)) return; sh.cerrar();
-    const p = interpretarPedido(texto);
-    formOperacion('pedidos', null, {...p, ocr: texto, foto});
+    formOperacion('pedidos', null, {...p, ocr: texto, foto: fotoP});
     if (!p.items.length) toast('No se reconocieron productos: cargalos a mano.');
   } catch (e) { sh.error(e.message); }
 }
@@ -895,10 +917,17 @@ async function leerFactura(file) {
   const sh = hojaLectura('Leyendo factura');
   try {
     const canvas = await prepararImagen(file), foto = canvas.toDataURL('image/jpeg', 0.6);
-    const texto = await ocr(canvas, 'factura', sh.aviso);
+    let texto = await ocr(canvas, 'factura', sh.aviso), f = interpretarFactura(texto), fotoF = foto;
+    // Foto de costado (hoja apaisada): si casi no se leyeron artículos, se prueba girándola
+    if (f.verificados < 2) for (const ang of [90, 270]) {
+      if (!pila.includes(sh)) return;
+      sh.aviso('La foto parece estar de costado: probando girada…', 0.6);
+      const c2 = girar(canvas, ang), t2 = await ocr(c2, 'factura', () => {}), f2 = interpretarFactura(t2);
+      if (f2.verificados > f.verificados || (f2.verificados === f.verificados && f2.items.length > f.items.length && !f.verificados)) { f = f2; texto = t2; fotoF = c2.toDataURL('image/jpeg', 0.6); }
+      if (f.verificados >= 2) break;
+    }
     if (!pila.includes(sh)) return; sh.cerrar();
-    const f = interpretarFactura(texto);
-    formOperacion('compras', null, {...f, ocr: texto, foto});
+    formOperacion('compras', null, {...f, ocr: texto, foto: fotoF});
     if (!f.items.length) toast('No se reconocieron artículos: cargalos a mano.');
   } catch (e) { sh.error(e.message); }
 }
@@ -915,6 +944,8 @@ function interpretarFactura(texto) {
   let totalFactura = 0;
   const mt = texto.match(/importe\s*total\s*:?\s*\$?\s*([\d.,]+)/i) || texto.match(/\btotal\s*:?\s*\$?\s*([\d.,]{4,})/i);
   if (mt) totalFactura = parseNum(mt[1]);
+  const lt = texto.split('\n'), it = lt.findIndex(l => /subtotal/i.test(l) && /\btotal\b/i.test(l.replace(/subtotal/ig, '')));
+  if (it >= 0) { const ns = ((lt[it + 1] || '') + ' ' + (lt[it + 2] || '')).match(/-?\d{1,3}(?:\.\d{3})*,\d{2}/g); if (ns && ns.length >= 2) totalFactura = parseNum(ns[ns.length - 1]); }
   // Zona de artículos: entre el encabezado de la tabla y los totales.
   let ini = lineas.findIndex(l => /(producto|descripci|articulo|detalle)/i.test(norm(l)) && /(cant|precio|unit|subtotal|importe)/i.test(norm(l)));
   let fin = lineas.findIndex((l, i) => i > ini && /^(subtotal|importe neto|importe otros|importe total|total|otros tributos|son pesos|iva \d)/i.test(norm(l)));
@@ -922,44 +953,73 @@ function interpretarFactura(texto) {
   const NO = /(cuit|ingresos brutos|fecha|factura|punto de venta|comp\.? ?nro|cae\b|condici[oó]n|domicilio|raz[oó]n social|importe|tributo|percep|p[aá]gina|original|duplicado|iva |subtotal|total|apellido|inicio de actividades|per[ií]odo|vto)/i;
   const UNID = /^(unidad(es)?|u\.?|un\.?|uds?\.?|kg|kgs|kilos?|lts?|litros?|bultos?|cajas?|pack|docena|mts?|grs?)$/i;
   const esNum = t => /\d/.test(t) && /^\$?-?[\d.,]+%?$/.test(t);
+  const esPrecio = t => /^\$?\d[\d.,]*[.,]\d{2}$/.test(t);
+  // Número tolerante a errores de lectura: "17.231.40" → 17231,40 · "3719.01" → 3719,01 · "6,00" → 6
+  const numOCR = t => { const s = t.replace(/[^\d.,]/g, ''), m = s.match(/^(.*)[.,](\d{2})$/); if (m) return parseFloat((m[1].replace(/[.,]/g, '') || '0') + '.' + m[2]); return parseNum(s); };
   const cat = catalogoCompra(proveedorId), items = [];
   lineas.slice(ini + 1, fin).forEach(l => {
     if (NO.test(norm(l))) return;
-    let toks = l.split(' ').filter(t => t !== '$' && t !== '|');
-    let codigo = '';
-    if (toks.length > 2 && /\d/.test(toks[0]) && /^[a-z0-9\-./]{1,14}$/i.test(toks[0]) && !/,\d{2}$/.test(toks[0])) codigo = toks.shift();
-    // Busca, de derecha a izquierda, cantidad y precio tales que cantidad × precio (− descuento) = subtotal del renglón.
-    // Así no importa el orden de las columnas (la cantidad puede estar antes o después del nombre)
-    // ni que el nombre tenga números (ej: "Coca 2.25L").
+    let toks = l.split(' ').filter(t => t && !/^[$|#¦\[\]{}]+$/.test(t)).map(t => /[a-záéíóúñ]/i.test(t) ? t : t.replace(/^[$|'"`(]+|[!|:;'"`)]+$/g, '')).filter(Boolean);
+    // Lo que queda después del último precio (sin palabras) es basura de la lectura: se descarta,
+    // salvo un número largo sin coma ("557462"), que suele ser el importe con la coma perdida.
+    let ult = -1; toks.forEach((t, i) => { if (esPrecio(t)) ult = i; });
+    const sinComa = new Set();
+    if (ult >= 0 && toks.slice(ult + 1).every(t => !/[a-záéíóúñ]{3}/i.test(t))) {
+      const largo = toks.slice(ult + 1).find(t => /^\d{4,}$/.test(t));
+      toks = toks.slice(0, ult + 1); if (largo) { sinComa.add(toks.length); toks.push(largo); }
+    }
     const T = toks.map((t, i) => ({i, t, num: esNum(t) && !t.endsWith('%'), pct: esNum(t) && t.endsWith('%'), letras: /[a-záéíóúñ]{2}/i.test(t) && !UNID.test(t)}));
     const conLetras = T.filter(x => x.letras); if (!conLetras.length) return;
-    const ini = conLetras[0].i, finL = conLetras[conLetras.length - 1].i;
-    const nums = T.filter(x => x.num && !(x.i > ini && x.i < finL)).map(x => ({i: x.i, v: parseNum(x.t)}));
-    const descs = [0, ...T.filter(x => x.pct).map(x => parseNum(x.t)).filter(v => v > 0 && v < 100)];
-    const ok = (q, pr, sub) => { const d = descs.find(dsc => Math.abs(q * pr * (1 - dsc / 100) - sub) <= Math.max(1, sub * 0.015)); return d === undefined ? false : (dto = d, true); };
+    const ini = conLetras[0].i;
+    // El nombre termina en el primer número con formato de precio ("1,00", "3.919,49"); si no hay, en la última palabra
+    const palabra = x => x && /[a-záéíóúñ]{2}/i.test(x.t) && !UNID.test(x.t);
+    const fp = T.find(x => x.i > ini && esPrecio(x.t) && !palabra(T[x.i + 1]));
+    let finL = fp ? fp.i - 1 : conLetras[conLetras.length - 1].i;
+    while (finL > ini && /^\d$/.test(toks[finL]) && !/^x$/i.test(toks[finL - 1])) finL--;
+    const nums = T.filter(x => x.num && !(x.i > ini && x.i <= finL)).map(x => ({i: x.i, v: sinComa.has(x.i) ? parseInt(x.t, 10) / 100 : numOCR(x.t)}));
+    const descs = [0, ...T.filter(x => x.pct).map(x => numOCR(x.t)), ...nums.filter(x => x.i > finL).map(x => x.v)].filter((v, k, a) => v >= 0 && v < 100 && a.indexOf(v) === k);
     let dto = 0;
-    let cantidad = 0, precio = 0, usados = [];
-    const sub = nums.length >= 3 && nums[nums.length - 1].i > finL ? nums[nums.length - 1].v : 0;
-    if (sub) busca: for (let j = nums.length - 2; j >= 1; j--) for (let i = j - 1; i >= 0; i--) {
+    const tol = sub => Math.max(1.5, sub * 0.003);
+    const ok = (q, pr, sub) => { let best = null, err = Infinity; descs.forEach(dsc => { const e = Math.abs(q * pr * (1 - dsc / 100) - sub); if (e < err) { err = e; best = dsc; } }); return err <= tol(sub) ? (dto = best, true) : false; };
+    // Descuento que no se pudo leer: se deduce si da un porcentaje "redondo" (5%, 10%, 12,5%...)
+    const okInferido = (q, pr, sub) => { const d = 100 * (1 - sub / (q * pr)); const r = Math.round(d * 2) / 2; return d > 0.4 && d <= 50 && Math.abs(d - r) < 0.05 ? (dto = r, true) : false; };
+    let cantidad = 0, precio = 0, usados = [], ver = false;
+    const sub = nums.length >= 2 && nums[nums.length - 1].i > finL ? nums[nums.length - 1].v : 0;
+    // 1) Cantidad × precio unitario (− descuento) = importe del renglón, sin importar el orden de las columnas
+    if (sub > 0 && nums.length >= 3) busca: for (let j = nums.length - 2; j >= 1; j--) for (let i = j - 1; i >= 0; i--) {
       const A = nums[i], B = nums[j];
-      if (A.v > 0 && A.v < 100000 && B.v > 0 && ok(A.v, B.v, sub)) { cantidad = A.v; precio = B.v; usados = [A.i, B.i]; break busca; }
-      if (B.v > 0 && B.v < 100000 && A.v > 0 && ok(B.v, A.v, sub)) { cantidad = B.v; precio = A.v; usados = [A.i, B.i]; break busca; }
+      if (A.v > 0 && A.v < 10000 && B.v > 0 && ok(A.v, B.v, sub)) { cantidad = A.v; precio = B.v; usados = [A.i, B.i]; ver = true; break busca; }
+      if (B.v > 0 && B.v < 10000 && A.v > 0 && ok(B.v, A.v, sub)) { cantidad = B.v; precio = A.v; usados = [A.i, B.i]; ver = true; break busca; }
     }
+    if (!cantidad && sub > 0) for (let j = nums.length - 2; j >= 1; j--) {
+      const A = nums[j - 1], B = nums[j];
+      if (A.i > finL && Number.isInteger(A.v) && A.v >= 1 && A.v <= 999 && B.v > A.v && okInferido(A.v, B.v, sub)) { cantidad = A.v; precio = B.v; usados = [A.i, B.i]; ver = true; break; }
+    }
+    // 2) Si la cantidad se leyó mal (una letra, por ejemplo), se deduce: importe ÷ precio unitario
+    if (!cantidad && sub > 0) {
+      const cand = nums.filter(x => x.i > finL && x.i !== nums[nums.length - 1].i && x.v > 0 && x.v <= sub + 0.01);
+      for (let k = cand.length - 1; k >= 0; k--) { const q = sub / cand[k].v; if (q >= 1 && q <= 9999 && Math.abs(q - Math.round(q)) < 0.02) { cantidad = Math.round(q); precio = cand[k].v; usados = [cand[k].i]; ver = true; break; } }
+    }
+    // 3) Sin importe: cantidad al principio (si hay) y precio después del nombre
     if (!cantidad) {
-      const antes = nums.filter(x => x.i < ini), despues = nums.filter(x => x.i > finL);
-      if (antes.length && despues.length) { cantidad = antes[antes.length - 1].v; precio = despues[0].v; usados = [despues[0].i]; }
-      else if (despues.length >= 2) { cantidad = despues[0].v; precio = despues[1].v; usados = [despues[0].i]; if (cantidad > 9999) { cantidad = 1; precio = despues[despues.length - 1].v; } }
-      else if (despues.length === 1) { cantidad = 1; precio = despues[0].v; usados = [despues[0].i]; }
+      const antes = nums.filter(x => x.i < ini && x.v > 0 && x.v < 10000), despues = nums.filter(x => x.i > finL && x.v > 0);
+      if (despues.length) { precio = despues[0].v; usados = [despues[0].i]; cantidad = antes.length ? antes[antes.length - 1].v : 1; }
     }
     if (dto) precio = r2(precio * (1 - dto / 100));
     const fin = Math.min(...usados.filter(i => i > ini), finL + 1);
-    let nombre = toks.slice(ini, fin).filter(t => !UNID.test(t) && !t.endsWith('%')).join(' ').replace(/^[-•*·.)]+\s*/, '').trim();
-    if (nombre.length < 2 || precio <= 0 || cantidad <= 0) return;
+    let nt = toks.slice(ini, fin).filter(t => !UNID.test(t) && !t.endsWith('%'));
+    while (nt.length > 1 && /^[A-Z][a-z]?$|^[a-z]{1,2}$/.test(nt[0])) nt.shift();
+    while (nt.length > 1 && !/[a-z0-9áéíóúñ]/i.test(nt[nt.length - 1])) nt.pop();
+    let nombre = nt.join(' ').replace(/^[-•*·.),]+\s*/, '').trim();
+    if (nombre.length < 2 || precio <= 0 || cantidad <= 0 || !/[a-záéíóúñ]{3}/i.test(nombre)) return;
     let mejor = null, ps = 0; for (const o of cat) { const s = parecido(nombre, o.label); if (s > ps) { ps = s; mejor = o; } }
     if (mejor && ps >= 0.6) nombre = mejor.label;
-    items.push({producto: nombre, cantidad, precio: r2(precio)});
+    items.push({producto: nombre, cantidad, precio: r2(precio), ver});
   });
-  return {proveedorId, fecha, totalFactura, items};
+  // Si casi todos los renglones cierran (cantidad × precio = importe), se descartan los que no: suelen ser basura de la foto
+  const nv = items.filter(i => i.ver).length;
+  const finales = nv >= 3 && nv >= items.length * 0.6 ? items.filter(i => i.ver) : items;
+  return {proveedorId, fecha, totalFactura, verificados: nv, items: finales.map(({ver, ...i}) => i)};
 }
 function parecido(a, b) {
   const ta = new Set(norm(a).split(/[^a-z0-9ñ]+/).filter(t => t.length > 1)), tb = new Set(norm(b).split(/[^a-z0-9ñ]+/).filter(t => t.length > 1));
